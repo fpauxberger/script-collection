@@ -26,9 +26,9 @@ if command -v flatpak > /dev/null 2>&1; then
   flatpak update
 else
   echo
-  echo "++++++++++++++++++++++++++++++++++++++++++++++++"
-  echo "!!! flatpak is not used on this system !!!      "
-  echo "++++++++++++++++++++++++++++++++++++++++++++++++"
+  echo "++++++++++++++++++++++++++++++++++++++++++++++"
+  echo "*** flatpak is not used on this system ***    "
+  echo "++++++++++++++++++++++++++++++++++++++++++++++"
   echo
 fi
 
@@ -42,9 +42,9 @@ if command -v snap > /dev/null 2>&1; then
   sudo snap refresh
 else
   echo
-  echo "++++++++++++++++++++++++++++++++++++++++++++++++"
-  echo "!!! snap is not used on this system !!!         "
-  echo "++++++++++++++++++++++++++++++++++++++++++++++++"
+  echo "++++++++++++++++++++++++++++++++++++++++++++++"
+  echo "*** snap is not used on this system ***       "
+  echo "++++++++++++++++++++++++++++++++++++++++++++++"
   echo
 fi
 
@@ -61,15 +61,23 @@ echo
 case $mydistro in
   Ubuntu) 
     sudo apt update && sudo apt upgrade
-    if [ -f /var/run/reboot-required ]; then
+    if [ ! command -v /usr/bin/needs-restarting  >/dev/null 2>&1 ]; then
+      echo "\"needs-restarting\" could not be found. May run \'sudo apt install zypper\' to install it and its dependencies?"
       echo
-      echo '   ----> Your system needs to be rebooted!'
+      echo "Checking the old fashinoed way...."
       echo
+        if [ -f /var/run/reboot-required ]; then
+          echo
+	  echo '   ----> Your system needs to be rebooted!'
+          echo
+        else
+          echo
+          echo 'No system changes done that require a reboot!'
+          echo
+	fi
     else
-      echo
-      echo 'No system changes done that require a reboot!'
-      echo
-    fi
+      sudo /usr/bin/needs-restarting
+    fi  
     ;;
   Fedora) 
     sudo dnf upgrade --refresh
