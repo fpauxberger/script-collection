@@ -76,7 +76,9 @@ case $mydistro in
           echo
 	fi
     else
+      echo
       sudo /usr/bin/needs-restarting
+      echo
     fi  
     ;;
   Fedora) 
