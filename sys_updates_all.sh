@@ -61,10 +61,11 @@ echo
 case $mydistro in
   Ubuntu) 
     sudo apt update && sudo apt upgrade
-    if [ ! command -v /usr/bin/needs-restarting  >/dev/null 2>&1 ]; then
-      echo "\"needs-restarting\" could not be found. May run \'sudo apt install zypper\' to install it and its dependencies?"
+    ### if [ ! command -v /usr/bin/needs-restarting  >/dev/null 2>&1 ]; then
+    if ! command -v /usr/bin/needs-restarting >&2; then 
+      echo "\"needs-restarting\" could not be found. Maybe run \'sudo apt install zypper\' to install it and its dependencies?"
       echo
-      echo "Checking the old fashinoed way...."
+      echo "Checking the old fashioned way...."
       echo
         if [ -f /var/run/reboot-required ]; then
           echo
