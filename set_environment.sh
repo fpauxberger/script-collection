@@ -63,7 +63,8 @@ verbose "config home (W)LAN1"
 verbose "  SSID: $config_home_ssid"
 verbose "config nas"
 verbose "  Production: NAS server name: $config_nas_nasserver_prod"
-verbose "  Production: NAS path to home: $config_nas_homedrive_prod"
+verbose "  Production: NAS path to private home: $config_nas_homedrive_prod"
+verbose "  Production: NAS path to private home: $config_nas_businessdrive_prod"
 verbose "  Production: NAS path to family share: $config_nas_familyshare_prod"
 verbose "  Production: NAS path to third share: $config_nas_autohome_prod"
 verbose "  Production: Local mountpoint home: $config_nas_home_mountpoint_prod"
@@ -125,6 +126,8 @@ if [ $? -eq 0 ]
     home=false
 fi
 
+
+
 #
 # If @home mount NAS. If not start vpn tunnel first and then mount NAS
 #
@@ -147,6 +150,8 @@ if [ "$home" == "true" ]
         sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_familyshare_prod $config_nas_family_mountpoint_prod
 	verbose "  user home: sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_autohome_prod $config_nas_home_third_mountpoint_prod"
         sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_autohome_prod $config_nas_third_mountpoint_prod
+	verbose "  business home: sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_businessdrive_prod $config_nas_home_business_mountpoint_prod"
+        sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_businessdrive_prod $config_nas_business_mountpoint_prod
         if [ $? -eq 0 ]
           then
             list=`mount | grep nas`
