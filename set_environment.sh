@@ -1,239 +1,210 @@
-#!/bin/bash
-
+#!/usr/bin/env bash
 #
-# Script to check the current LAN settings and
-# mounts my nas server(s) accordingly
+# Mount NAS shares. Server, shares, mountpoints, credentials and mount
+# options all come from the config file; nothing is hardcoded in here.
+# Needs only bash, iproute2, coreutils and cifs-utils.
 #
 # TODO:
 # - VLAN to home
-# 
-# Possible options:
-#   -v	Sets the output to verbose
-#   -d	Script runs in debug mode only
-#
+# - Not at home: start VPN, then mount
 
-verbose=0
-debug=0
+set -uo pipefail
 
-while getopts "v d" OPTION
-do
-  case $OPTION in
-    v) verbose=1
-       ;;
-    d) debug=1
-       ;;
+usage() {
+  cat <<USAGE
+Usage: ${0##*/} [options]
+  -c FILE  config file (default: conf/environment.yml next to the script)
+  -p NAME  NAS profile from the config (default: default_profile there)
+  -v       verbose output
+  -d       dry run: show the mount commands without executing them
+  -h       this help
+USAGE
+}
+
+log()  { (( verbose )) && echo "$@"; return 0; }
+warn() { echo "Warning: $*" >&2; }
+die()  { echo "Error: $*" >&2; exit 1; }
+
+# --- Options ----------------------------------------------------------------
+
+verbose=0 dry_run=0 profile=
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+config_file=$script_dir/conf/environment.yml
+
+while getopts "c:p:vdh" option; do
+  case $option in
+    c) config_file=$OPTARG ;;
+    p) profile=$OPTARG ;;
+    v) verbose=1 ;;
+    d) dry_run=1 ;;
+    h) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
   esac
 done
 
+# --- Config parser ----------------------------------------------------------
+# Reads nested "key: value" maps into cfg["parent.child.key"]. Values are
+# stored as data and never evaluated by the shell.
 
-# Read yml config file
-# A big thanks to Piotr Kuczynski: https://gist.github.com/pkuczynski/8665367
-. parse_yaml.sh
+declare -A cfg=()
+cfg_order=()                    # keys in file order
 
-# read local config file
-eval $(parse_yaml conf/environment.yml "config_")
+parse_config() {
+  local file=$1 line n=0 indent key rest value path k
+  local -a stack_key=() stack_indent=()
+  local re_line='^([[:space:]]*)([A-Za-z0-9_-]+):[[:space:]]*(.*)$'
+  local re_dq='^"([^"]*)"[[:space:]]*(#.*)?$'
+  local re_sq="^'([^']*)'[[:space:]]*(#.*)?\$"
 
+  while IFS= read -r line || [[ -n $line ]]; do
+    (( ++n ))
+    line=${line%$'\r'}
+    [[ $line =~ ^[[:space:]]*(#.*)?$ ]] && continue          # blank or comment
+    [[ $line =~ $re_line ]] || die "$file:$n: cannot parse: $line"
+    indent=${BASH_REMATCH[1]} key=${BASH_REMATCH[2]} rest=${BASH_REMATCH[3]}
+    [[ $indent != *$'\t'* ]] || die "$file:$n: tabs are not allowed for indentation"
+    indent=${#indent}
 
-#
-# Define some basic functions
-#
+    # leave maps that this line is no longer part of
+    while (( ${#stack_indent[@]} )) && (( indent <= stack_indent[-1] )); do
+      unset 'stack_indent[-1]' 'stack_key[-1]'
+    done
 
-# Verbose output
-function verbose () {
-  if [[ $verbose -eq 1 ]]; then
-    echo "$@"
-  fi
+    if [[ -z $rest || $rest == \#* ]]; then                   # "key:" opens a map
+      stack_indent+=("$indent") stack_key+=("$key")
+      continue
+    fi
+
+    if   [[ $rest =~ $re_dq ]]; then value=${BASH_REMATCH[1]}
+    elif [[ $rest =~ $re_sq ]]; then value=${BASH_REMATCH[1]}
+    else
+      value=${rest%%[[:space:]]#*}                            # drop " # comment"
+      value=${value%"${value##*[![:space:]]}"}                # trim trailing blanks
+    fi
+
+    path=
+    for k in "${stack_key[@]}"; do path+=$k.; done
+    path+=$key
+    [[ -n ${cfg[$path]+set} ]] || cfg_order+=("$path")
+    cfg[$path]=$value
+  done <"$file"
 }
 
-# Debug run
-function debug () {
-  if [[ $debug -eq 1 ]]; then
-    echo "$@"
-  fi
+# Names directly below a map, in file order: cfg_children nas.prod.shares
+cfg_children() {
+  local prefix=$1. key name
+  local -A seen=()
+  for key in "${cfg_order[@]}"; do
+    [[ $key == "$prefix"* ]] || continue
+    name=${key#"$prefix"}
+    name=${name%%.*}
+    [[ -n ${seen[$name]+set} ]] && continue
+    seen[$name]=1
+    echo "$name"
+  done
 }
 
+# Fail with a clear message if a setting is missing or empty
+require() {
+  local key
+  for key in "$@"; do
+    [[ -n ${cfg[$key]:-} ]] || die "missing setting '$key' in $config_file"
+  done
+}
 
+# --- Load and validate the config -------------------------------------------
 
-verbose ""
-verbose "********************************"
-verbose "****** Full config file ********"
-verbose "********************************"
-verbose ""
-verbose "config home (W)LAN1"
-verbose "  SSID: $config_home_ssid"
-verbose "config nas"
-verbose "  Production: NAS server name: $config_nas_nasserver_prod"
-verbose "  Production: NAS path to private home: $config_nas_homedrive_prod"
-verbose "  Production: NAS path to private home: $config_nas_businessdrive_prod"
-verbose "  Production: NAS path to family share: $config_nas_familyshare_prod"
-verbose "  Production: NAS path to third share: $config_nas_autohome_prod"
-verbose "  Production: Local mountpoint home: $config_nas_home_mountpoint_prod"
-verbose "  Production: Local mountpoint family: $config_nas_family_mountpoint_prod"
-verbose "  Production: Local third mountpoint: $config_nas_family_third_mountpoint_prod"
-verbose "  Production: NAS user: $config_nas_user_prod"
-verbose "  Production: password: $config_nas_password_prod"
-verbose "  Backup: NAS server name: $config_nas_nasserver_bak"
-verbose "  Backup: NAS path to home: $config_nas_homedrive_bak"
-verbose "  Backup: Local mountpoint: $config_nas_mountpoint_bak"
-verbose "  Backup: NAS user: $config_nas_user_bak"
-verbose "  Backup: password: $config_nas_password_bak"
-verbose "config local"
-verbose "  Local UID: $config_luser_luid"
-verbose "  Local GID: $config_luser_lgid"
-verbose "config vpn"
-verbose "  VPN connection: $config_vpn_vconnection"
-verbose ""
-verbose "********************************"
-verbose ""
+[[ -r $config_file ]] || die "cannot read $config_file"
+parse_config "$config_file"
 
-# Find network devices
-connection=$(nmcli device status | grep -e 'wifi.* connected' -e 'ethernet.* connected')
-if [ -z "$connection" ]
-  then 
-    echo "There seems to be no network connection! Exiting..."
-    exit 1
-  else
-    echo ""
-    echo "Found at least one an active network connection!"
-    echo "$connection"
-    echo ""
-    if [ -z $ssid ] # prefer LAN over Wifi
-      then 
-        lanid=$(nmcli device status | grep 'ethernet.* connected' | awk '{ print $1 }')
-        myip=`ip route get 8.8.4.4 | head -1 | awk '{print $7}'`
-        echo "We are connected to a LAN on interface $lanid! My IP is $myip."    
-        network=lan
-      else 
-        wificard=$(nmcli device status | grep 'wifi.* connected' | awk '{ print $1 }')
-        ssid=$(nmcli device status | grep 'wifi.* connected' | awk '{ print $4 }')
-        myip=`ip route get 8.8.4.4 | head -1 | awk '{print $7}'`
-        echo "Connected to $ssid on interface $wificard! My IP is $myip."
-        network=wlan
-    fi
-fi 
+# The file holds a password, so it should not be readable by others
+mode=$(stat -c %a "$config_file")
+[[ ${mode: -2} == 00 ]] || warn "$config_file is readable by others, run: chmod 600 $config_file"
 
-verbose ""
-verbose "network connection: >$network<."
-verbose "My IP: >$myip=<"
-verbose ""
+if [[ -z $profile ]]; then
+  require default_profile
+  profile=${cfg[default_profile]}
+fi
+base=nas.$profile
+require network.probe_host network.smb_port network.timeout local.uid local.gid \
+        "$base.server" "$base.user" "$base.password" "$base.smb_version"
 
-# Check if we sit at HOME
-check_home=$(ping -c1 $config_nas_nasserver_prod &>/dev/null)
-if [ $? -eq 0 ]
-  then 
-    home=true
-  else
-    home=false
+mapfile -t share_names < <(cfg_children "$base.shares")
+(( ${#share_names[@]} )) || die "no shares defined under $base.shares"
+for name in "${share_names[@]}"; do
+  require "$base.shares.$name.share" "$base.shares.$name.mountpoint"
+done
+
+server=${cfg[$base.server]}
+
+if (( verbose )); then
+  echo "--- Configuration ($config_file, profile '$profile') ---"
+  for key in "${cfg_order[@]}"; do
+    if [[ $key == *.password ]]; then echo "  $key: ********"; else echo "  $key: ${cfg[$key]}"; fi
+  done
+  echo "---"
 fi
 
+# --- Network ----------------------------------------------------------------
 
+# Which interface and address would we use to reach the outside world?
+route=$(ip -4 route get "${cfg[network.probe_host]}" 2>/dev/null) ||
+  die "there seems to be no network connection"
+read -r device my_ip < <(awk '{ for (i = 1; i < NF; i++) {
+    if ($i == "dev") d = $(i + 1); if ($i == "src") s = $(i + 1) } print d, s }' <<<"$route")
 
-#
-# If @home mount NAS. If not start vpn tunnel first and then mount NAS
-#
+if   [[ -d /sys/class/net/$device/wireless ]]; then kind="Wi-Fi"
+elif [[ -e /sys/class/net/$device/device ]];   then kind="LAN"
+else                                                kind="virtual network"
+fi
+echo "Connected via $kind ($device), my IP is $my_ip."
 
-if [ "$home" == "true" ]
-  then
-    verbose ""
-    verbose "--> Seems you are at home!"
-    verbose ""
+# At home = the NAS answers on its SMB port
+if ! timeout "${cfg[network.timeout]}" bash -c 'exec 3<>"/dev/tcp/$1/$2"' _ \
+       "$server" "${cfg[network.smb_port]}" 2>/dev/null; then
+  die "$server does not answer on port ${cfg[network.smb_port]}. Not at home? VPN is not handled by this script."
+fi
+log "$server is reachable."
 
-    if [[ $debug -eq 1 ]]
-      then 
-        verbose "sudo mount -t cifs -o user=$config_nas_user,password=$config_nas_password,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_homedrive $config_nas_mountpoint"
-        exit 0
-      else 
-        verbose "Mounting drive(s) from $config_nas_nasserver_prod:"
-	verbose "  user data: sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_homedrive_prod $config_nas_home_mountpoint_prod"
-        sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_homedrive_prod $config_nas_home_mountpoint_prod
-	verbose "  family share: sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_familyshare_prod $config_nas_family_mountpoint_prod"
-        sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_familyshare_prod $config_nas_family_mountpoint_prod
-	verbose "  user home: sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_autohome_prod $config_nas_home_third_mountpoint_prod"
-        sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_autohome_prod $config_nas_third_mountpoint_prod
-	verbose "  business home: sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_businessdrive_prod $config_nas_home_business_mountpoint_prod"
-        sudo mount -t cifs -o user=$config_nas_user_prod,password=$config_nas_password_prod,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_businessdrive_prod $config_nas_business_mountpoint_prod
-        if [ $? -eq 0 ]
-          then
-            list=`mount | grep nas`
-            verbose ""
-            verbose "The following remote mountpoints exist:"
-            verbose "$list"
-            verbose ""
-            exit 0
-          else
-            verbose "Unable to mount home drive! Exiting..."
-            exit 1
-        fi
-    fi
-  else
-    echo ""
-    echo  "--> Looks like you are not at home. This requires some more effort to mount your homedrive. Let's get it done..."
-    echo ""
+# --- Mount ------------------------------------------------------------------
 
-### TODO
-### BACKUP SERVER
-### VPN connection for external mount
-
-    ### active_con=$(nmcli con | grep "$active_card")
-    ### activ_vpn=$(nmcli con | grep "$ssid")
-
-    ### if [ "${activ_con}" -a ! "${activ_vpn}" ];
-    ###if [ "${ssid}" -a ! "${$config_home_ssid}" ];
-    ###  then
-    ###    if [[ $debug -eq 1 ]]
-    ###      then
-    ###        verbose "nmcli con up id '${config_vpn_vconnection}'"
-    ###        exit 0
-    ###      else
-    ###        nmcli con up id "${config_vpn_vconnection}"
-    ###    fi
-    ###fi
-    # Check if tunnel is active
-    ### if [ $? -eq 0 ]
-###       then
-    ###     verbose ""
-###         verbose "Tunnel successfully activated! Mountin NAS..."
-        ### verbose ""
-
-        ### sleep 1
-
-        ### verbose ""
-        ### verbose "Finding the IP of my $config_nas_nasserver back at home..."
-        ### verbose ""
-        #
-        # Quick and dirty hack to get the NAS mounted in a tunneled area - needs some more brain and time to make it nice
-        #
- ###       ipofnas=`nmap -T5 -sP $config_home_network | grep -i $config_nas_shortname | head -1 | awk {'print $6'}`
- ###       ipofnas=`echo "${ipofnas:1:${#string}-1}"`
-
- ###       verbose ""
- ###       verbose "My NAS at home has got IP address: >$ipofnas<!"
- ###       verbose ""
-
-
- ###       sleep 2
-
-###        if [[ $debug -eq 1 ]]
-###          then 
-            ### verbose "sudo mount -t cifs -o user=$config_nas_user,password=$config_nas_password,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 $config_nas_homedrive $config_nas_mountpoint"
-###            verbose "sudo mount -t cifs -o user=$config_nas_user,password=$config_nas_password,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 //$ipofnas/home $config_nas_mountpoint"
-###            exit 0
-###          else
-###            sudo mount -t cifs -o user=$config_nas_user,password=$config_nas_password,uid=$config_luser_luid,gid=$config_luser_lgid,nounix,vers=2.0 //$ipofnas/home $config_nas_mountpoint
-###           if [ $? -eq 0 ]
-###              then
-###                verbose "Done!"
-###                exit 0
-###              else
-###                verbose "Unable to mount home drive! Exiting..."
-###                exit 1
-###            fi
-###            verbose ""
-	    ###verbose "Tunnel could not be started. Please check that! Exiting..."
- ###           verbose ""
- ###           exit 1
-   ###    fi
-###    fi
+# Credentials go through a private temp file: not visible in the process list
+# or sudo log, and any character is allowed in the password.
+if (( dry_run )); then
+  credentials="<temporary credentials file>"
+else
+  credentials=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/nas-cred.XXXXXX") || die "mktemp failed"
+  trap 'rm -f -- "$credentials"' EXIT
+  printf 'username=%s\npassword=%s\n' "${cfg[$base.user]}" "${cfg[$base.password]}" >"$credentials"
 fi
 
-exit 0
+options=credentials=$credentials,uid=${cfg[local.uid]},gid=${cfg[local.gid]},vers=${cfg[$base.smb_version]}
+[[ -n ${cfg[$base.mount_options]:-} ]] && options+=,${cfg[$base.mount_options]}
+
+failed=0
+for name in "${share_names[@]}"; do
+  share=${cfg[$base.shares.$name.share]}
+  remote=//$server/${share#/}
+  target=${cfg[$base.shares.$name.mountpoint]}
+  target=${target/#\~/$HOME}
+
+  if (( dry_run )); then
+    echo "sudo mount -t cifs -o '$options' '$remote' '$target'"
+  elif mountpoint -q "$target"; then
+    log "Already mounted: $target"
+  else
+    log "Mounting $remote on $target"
+    if ! { { mkdir -p -- "$target" 2>/dev/null || sudo mkdir -p -- "$target"; } &&
+           sudo mount -t cifs -o "$options" "$remote" "$target"; }; then
+      echo "Unable to mount $remote on $target" >&2
+      failed=1
+    fi
+  fi
+done
+
+if (( verbose && ! dry_run )); then
+  echo "Mounted CIFS shares:"
+  findmnt -t cifs
+fi
+
+exit "$failed"
