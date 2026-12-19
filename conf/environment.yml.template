@@ -1,0 +1,45 @@
+# Settings for set_environment.sh - the script itself contains no settings.
+#
+# Supported YAML subset: nested maps, "key: value", # comments, and values in
+# "double" or 'single' quotes. A value containing " #" must be quoted.
+
+default_profile: prod          # used when -p is not given
+
+local:
+  uid: <YOUR_LOCAL_UID>
+  gid: <YOUR_LOCAL_GID>
+
+# Used by every profile unless the profile sets the same key itself
+defaults:
+  smb_version: "3.0"
+  mount_options: nounix        # extra mount options, may be empty ("")
+  smb_port: 445                # port that must answer before we mount
+  timeout: 2                   # seconds per connection attempt
+  retries: 3                   # attempts before giving up (Wi-Fi may need a moment)
+
+nas:
+  prod:
+    server: <YOUR_NAS>
+    user: <YOUR_LOCAL_USER>
+    keyring_service: nas-prod  # password in the desktop keyring, store it once with: ./set_environment.sh -s
+    # password: SECRET         # fallback without keyring (then run: chmod 600 on this file)
+    mount_root: <DIR_OF_YOUR_LOCAL_MOUNTPOINTS>
+    shares:                    # name: share on the NAS, mounted on <mount_root>/<name>
+      <FIRST_MOUNTPOINT>: <SMB_DIR_TO_MOUNT>
+      <SECOND_MOUNTPOINT>: <SMB_DIR_TO_MOUNT>
+      <THIRD_MOUNTPOINT>: <SMB_DIR_TO_MOUNT>
+      <...>: <SMB_DIR_TO_MOUNT>
+      # Long form for a share that needs its own mountpoint or a name with special rules:
+      # archive:
+      #   share: old_stuff
+      #   mountpoint: /mnt/archive
+
+  # A second server is just another profile, used with: set_environment.sh -p backup
+  # backup:
+  #   server: <NAS_HOST>
+  #   user: <NAS_USER>
+  #   keyring_service: nas-backup
+  #   mount_root: <LOCAL_FOLDER>
+  #   smb_version: "3.0"       # overrides the default
+  #   shares:
+  #     home: <SHARE>
